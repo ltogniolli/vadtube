@@ -1,0 +1,585 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>YouTube Voice-Adaptive Speed Viewer</title>
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.14.0/dist/ort.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@ricky0123/vad-web@0.0.24/dist/bundle.min.js"></script>
+<style>
+  :root {
+    --bg: #0f1115;
+    --panel: #1a1d24;
+    --panel-2: #232730;
+    --text: #e6e8eb;
+    --muted: #9aa0a6;
+    --accent: #4f8cff;
+    --accent-2: #22c55e;
+    --warn: #f59e0b;
+    --danger: #ef4444;
+    --border: #2a2f3a;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    min-height: 100vh;
+  }
+  .container {
+    max-width: 960px;
+    margin: 0 auto;
+    padding: 24px 16px 48px;
+  }
+  h1 {
+    font-size: 20px;
+    margin: 0 0 4px;
+  }
+  .subtitle {
+    color: var(--muted);
+    font-size: 13px;
+    margin: 0 0 20px;
+  }
+  .url-row {
+    display: flex;
+    gap: 8px;
+    margin-bottom: 16px;
+  }
+  input[type="text"] {
+    flex: 1;
+    background: var(--panel);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 12px;
+    font-size: 14px;
+  }
+  input[type="text"]:focus { outline: none; border-color: var(--accent); }
+  button {
+    background: var(--accent);
+    color: white;
+    border: none;
+    border-radius: 8px;
+    padding: 10px 16px;
+    font-size: 14px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background 0.15s;
+  }
+  button:hover { background: #3b78e8; }
+  button:disabled { background: #364154; cursor: not-allowed; }
+  button.secondary { background: var(--panel-2); border: 1px solid var(--border); }
+  button.secondary:hover { background: #2c313c; }
+  button.danger { background: var(--danger); }
+  button.danger:hover { background: #d63b3b; }
+
+  .player-wrap {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    background: #000;
+    border-radius: 8px;
+    overflow: hidden;
+    margin-bottom: 16px;
+  }
+  #player { width: 100%; height: 100%; }
+  .player-placeholder {
+    position: absolute; inset: 0;
+    display: flex; align-items: center; justify-content: center;
+    color: var(--muted); font-size: 14px;
+  }
+
+  .panel {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 16px;
+    margin-bottom: 12px;
+  }
+  .panel h2 {
+    font-size: 14px;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--muted);
+    margin: 0 0 12px;
+    font-weight: 600;
+  }
+  .row {
+    display: grid;
+    grid-template-columns: 130px 1fr 60px;
+    gap: 12px;
+    align-items: center;
+    margin-bottom: 10px;
+  }
+  .row:last-child { margin-bottom: 0; }
+  .row label { font-size: 13px; }
+  .row .val { text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; font-size: 13px; }
+  input[type="range"] { width: 100%; accent-color: var(--accent); }
+
+  .vad-row {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    margin-bottom: 12px;
+    flex-wrap: wrap;
+  }
+  .status {
+    font-size: 13px;
+    color: var(--muted);
+    flex: 1;
+    min-width: 200px;
+  }
+  .status.active { color: var(--accent-2); }
+  .status.error { color: var(--danger); }
+
+  .meter-wrap {
+    margin-top: 8px;
+  }
+  .meter-label {
+    display: flex; justify-content: space-between;
+    font-size: 12px; color: var(--muted);
+    margin-bottom: 4px;
+  }
+  .meter {
+    position: relative;
+    height: 14px;
+    background: var(--panel-2);
+    border-radius: 7px;
+    overflow: hidden;
+  }
+  .meter-bar {
+    position: absolute; left: 0; top: 0; bottom: 0;
+    background: linear-gradient(90deg, #22c55e, #4f8cff);
+    width: 0%;
+    transition: width 0.05s linear;
+  }
+  .meter-threshold {
+    position: absolute; top: -2px; bottom: -2px;
+    width: 2px; background: var(--warn);
+    pointer-events: none;
+  }
+
+  .state-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 500;
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+  }
+  .state-pill .dot {
+    width: 8px; height: 8px; border-radius: 50%;
+    background: var(--muted);
+  }
+  .state-pill.fast .dot { background: var(--accent); }
+  .state-pill.normal .dot { background: var(--accent-2); }
+
+  details {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 12px 16px;
+    font-size: 13px;
+    color: var(--muted);
+  }
+  details summary {
+    cursor: pointer;
+    color: var(--text);
+    font-weight: 500;
+  }
+  details p, details li { line-height: 1.5; }
+  details code {
+    background: var(--panel-2);
+    padding: 1px 6px;
+    border-radius: 4px;
+    color: var(--text);
+  }
+</style>
+</head>
+<body>
+<div class="container">
+  <h1>YouTube Voice-Adaptive Speed Viewer</h1>
+  <p class="subtitle">Plays fast during silence/music, slows to normal when speech is detected.</p>
+
+  <div class="url-row">
+    <input type="text" id="url" placeholder="Paste YouTube URL or video ID" autocomplete="off">
+    <button id="load">Load</button>
+  </div>
+
+  <div class="player-wrap">
+    <div id="player"></div>
+    <div id="placeholder" class="player-placeholder">Load a video to begin</div>
+  </div>
+
+  <div class="panel">
+    <h2>Speeds</h2>
+    <div class="row">
+      <label for="fastSpeed">Fast (silence)</label>
+      <input type="range" id="fastSpeed" min="1" max="4" step="0.25" value="2.5">
+      <span class="val" id="fastSpeedVal">2.50x</span>
+    </div>
+    <div class="row">
+      <label for="normalSpeed">Normal (speech)</label>
+      <input type="range" id="normalSpeed" min="0.5" max="2" step="0.25" value="1">
+      <span class="val" id="normalSpeedVal">1.00x</span>
+    </div>
+  </div>
+
+  <div class="panel">
+    <h2>Voice Detection</h2>
+    <div class="vad-row">
+      <button id="enableVad">Enable voice detection</button>
+      <button id="disableVad" class="secondary" disabled>Stop</button>
+      <span class="state-pill" id="statePill"><span class="dot"></span><span id="stateText">idle</span></span>
+    </div>
+    <div class="status" id="status">Click "Enable voice detection", then share <strong>this tab</strong> and check <strong>"Share tab audio"</strong>.</div>
+
+    <div class="row" style="margin-top: 12px;">
+      <label for="threshold">Sensitivity</label>
+      <input type="range" id="threshold" min="0.2" max="0.9" step="0.05" value="0.5">
+      <span class="val" id="thresholdVal">0.50</span>
+    </div>
+    <div class="row">
+      <label for="attack">Min speech (ms)</label>
+      <input type="range" id="attack" min="32" max="500" step="32" value="96">
+      <span class="val" id="attackVal">96</span>
+    </div>
+    <div class="row">
+      <label for="release">Hold normal (ms)</label>
+      <input type="range" id="release" min="200" max="3000" step="100" value="800">
+      <span class="val" id="releaseVal">800</span>
+    </div>
+
+    <div class="meter-wrap">
+      <div class="meter-label">
+        <span>Speech probability</span>
+        <span id="energyVal">0.00</span>
+      </div>
+      <div class="meter">
+        <div class="meter-bar" id="meterBar"></div>
+        <div class="meter-threshold" id="meterThreshold" style="left: 50%;"></div>
+      </div>
+    </div>
+  </div>
+
+  <details>
+    <summary>How it works & tips</summary>
+    <ul>
+      <li>The YouTube iframe doesn't expose its audio to scripts, so this page asks for permission to capture <em>this tab's</em> audio via the screen-share dialog.</li>
+      <li>When prompted, pick the <strong>current tab</strong> and toggle <strong>"Share tab audio"</strong> ON. Audio keeps playing through your speakers.</li>
+      <li>Detection uses the <a href="https://github.com/snakers4/silero-vad" target="_blank" style="color:var(--accent);">Silero VAD</a> neural model (loaded once from CDN, ~1.5&nbsp;MB) which distinguishes speech from music and SFX based on temporal-spectral patterns, not just frequency.</li>
+      <li><strong>Sensitivity</strong> = probability threshold for declaring speech. Raise it if music still triggers slowdowns; lower it if quiet speech is missed.</li>
+      <li><strong>Min speech</strong> = speech must persist this long before slowing down. <strong>Hold normal</strong> = how long to stay at normal speed after speech ends (prevents flapping between words).</li>
+      <li><strong>You must serve this page over HTTP</strong> (not <code>file://</code>) or the YouTube player will fail with error 153. Run <code>.\serve.ps1</code> in this folder and open <code>http://localhost:8765/</code>.</li>
+    </ul>
+  </details>
+</div>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+
+  // ---------- YouTube player ----------
+  let player = null;
+  let playerReady = false;
+  let pendingVideoId = null;
+
+  const tag = document.createElement('script');
+  tag.src = 'https://www.youtube.com/iframe_api';
+  document.head.appendChild(tag);
+
+  window.onYouTubeIframeAPIReady = function () {
+    // Player is created on first load to defer iframe insertion.
+  };
+
+  function extractVideoId(input) {
+    if (!input) return null;
+    input = input.trim();
+    const patterns = [
+      /[?&]v=([A-Za-z0-9_-]{11})/,
+      /youtu\.be\/([A-Za-z0-9_-]{11})/,
+      /youtube\.com\/embed\/([A-Za-z0-9_-]{11})/,
+      /youtube\.com\/shorts\/([A-Za-z0-9_-]{11})/,
+      /youtube\.com\/live\/([A-Za-z0-9_-]{11})/,
+      /^([A-Za-z0-9_-]{11})$/
+    ];
+    for (const p of patterns) {
+      const m = input.match(p);
+      if (m) return m[1];
+    }
+    return null;
+  }
+
+  function loadVideo(videoId) {
+    $('placeholder').style.display = 'none';
+    if (!window.YT || !window.YT.Player) {
+      pendingVideoId = videoId;
+      const check = setInterval(() => {
+        if (window.YT && window.YT.Player) {
+          clearInterval(check);
+          loadVideo(pendingVideoId);
+        }
+      }, 100);
+      return;
+    }
+    if (player && playerReady) {
+      player.cueVideoById(videoId);
+      applyCurrentSpeed();
+    } else {
+      player = new YT.Player('player', {
+        host: 'https://www.youtube-nocookie.com',
+        videoId: videoId,
+        playerVars: {
+          autoplay: 0,
+          rel: 0,
+          modestbranding: 1,
+          playsinline: 1,
+          origin: location.origin === 'null' ? undefined : location.origin
+        },
+        events: {
+          onReady: () => {
+            playerReady = true;
+            applyCurrentSpeed();
+          },
+          onError: (e) => {
+            const codes = {
+              2: 'Invalid video ID',
+              5: 'HTML5 player error',
+              100: 'Video not found or private',
+              101: 'Embedding disabled by uploader',
+              150: 'Embedding disabled by uploader',
+              153: 'Player config error — likely caused by opening this file directly (file://). Serve it via HTTP instead (see serve.ps1).'
+            };
+            const msg = codes[e.data] || ('YouTube error ' + e.data);
+            $('placeholder').style.display = 'flex';
+            $('placeholder').innerHTML = '<div style="text-align:center;padding:16px;max-width:80%;">⚠️ ' + msg + '</div>';
+          }
+        }
+      });
+    }
+  }
+
+  $('load').addEventListener('click', () => {
+    const id = extractVideoId($('url').value);
+    if (!id) {
+      alert('Could not parse a YouTube video ID from that input.');
+      return;
+    }
+    loadVideo(id);
+  });
+  $('url').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') $('load').click();
+  });
+
+  // ---------- Speed control ----------
+  let currentMode = 'fast'; // 'fast' or 'normal'
+
+  function applyCurrentSpeed() {
+    if (!player || !playerReady || typeof player.setPlaybackRate !== 'function') return;
+    const rate = currentMode === 'fast'
+      ? parseFloat($('fastSpeed').value)
+      : parseFloat($('normalSpeed').value);
+    try { player.setPlaybackRate(rate); } catch (_) {}
+  }
+
+  function setMode(mode) {
+    if (mode === currentMode) return;
+    currentMode = mode;
+    applyCurrentSpeed();
+    const pill = $('statePill');
+    pill.classList.remove('fast', 'normal');
+    pill.classList.add(mode);
+    $('stateText').textContent = mode === 'fast' ? `fast · ${$('fastSpeed').value}x` : `normal · ${$('normalSpeed').value}x`;
+  }
+
+  function bindRange(id, valId, suffix = '') {
+    const el = $(id);
+    const out = $(valId);
+    const fmt = () => {
+      const v = parseFloat(el.value);
+      if (suffix === 'x') out.textContent = v.toFixed(2) + 'x';
+      else if (id === 'threshold') out.textContent = v.toFixed(2);
+      else out.textContent = el.value;
+    };
+    el.addEventListener('input', () => {
+      fmt();
+      if (id === 'fastSpeed' || id === 'normalSpeed') applyCurrentSpeed();
+      if (id === 'threshold') {
+        $('meterThreshold').style.left = (parseFloat(el.value) * 100) + '%';
+      }
+    });
+    fmt();
+  }
+  bindRange('fastSpeed', 'fastSpeedVal', 'x');
+  bindRange('normalSpeed', 'normalSpeedVal', 'x');
+  bindRange('threshold', 'thresholdVal');
+  bindRange('attack', 'attackVal');
+  bindRange('release', 'releaseVal');
+  $('meterThreshold').style.left = (parseFloat($('threshold').value) * 100) + '%';
+
+  // ---------- Voice activity detection (Silero VAD via @ricky0123/vad-web) ----------
+  const VAD_CDN = 'https://cdn.jsdelivr.net/npm/@ricky0123/vad-web@0.0.24/dist/';
+  const ORT_CDN = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.14.0/dist/';
+
+  let audioCtx = null;
+  let mediaStream = null;
+  let vadInstance = null;
+  let lastSpeechAtMs = 0;
+  let releaseTimer = null;
+
+  async function enableVad() {
+    if (mediaStream) return;
+
+    if (!window.vad || !window.ort) {
+      setStatus('VAD library failed to load (check internet / CDN).', 'error');
+      return;
+    }
+
+    try {
+      setStatus('Requesting tab audio…', '');
+      const stream = await navigator.mediaDevices.getDisplayMedia({
+        audio: {
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false
+        },
+        video: { width: 1, height: 1, frameRate: 1 },
+        selfBrowserSurface: 'include',
+        preferCurrentTab: true,
+        systemAudio: 'include'
+      });
+
+      if (stream.getAudioTracks().length === 0) {
+        stream.getTracks().forEach(t => t.stop());
+        setStatus('No audio track captured. Re-try and toggle "Share tab audio" ON.', 'error');
+        return;
+      }
+      stream.getVideoTracks().forEach(t => t.stop());
+      stream.getAudioTracks()[0].addEventListener('ended', () => {
+        disableVad();
+        setStatus('Tab audio sharing stopped.', '');
+      });
+
+      mediaStream = stream;
+
+      setStatus('Loading speech model…', '');
+      window.ort.env.wasm.wasmPaths = ORT_CDN;
+
+      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      const source = audioCtx.createMediaStreamSource(stream);
+
+      const positive = parseFloat($('threshold').value);
+      const negative = Math.max(0.1, positive - 0.15);
+      const minSpeechFrames = Math.max(1, Math.round(parseFloat($('attack').value) / 32));
+
+      vadInstance = await window.vad.AudioNodeVAD.new(audioCtx, {
+        modelURL: VAD_CDN + 'silero_vad.onnx',
+        workletURL: VAD_CDN + 'vad.worklet.bundle.min.js',
+        positiveSpeechThreshold: positive,
+        negativeSpeechThreshold: negative,
+        minSpeechFrames: minSpeechFrames,
+        redemptionFrames: 4, // we apply our own "hold normal" timer below
+        preSpeechPadFrames: 1,
+        frameSamples: 1536,
+        onFrameProcessed: (probs) => {
+          const p = probs.isSpeech;
+          $('meterBar').style.width = (p * 100).toFixed(1) + '%';
+          $('energyVal').textContent = p.toFixed(2);
+        },
+        onSpeechStart: () => {
+          lastSpeechAtMs = performance.now();
+          if (releaseTimer) { clearTimeout(releaseTimer); releaseTimer = null; }
+          setMode('normal');
+        },
+        onSpeechEnd: () => {
+          lastSpeechAtMs = performance.now();
+          scheduleRelease();
+        },
+        onVADMisfire: () => {
+          // Spurious detection — ignore (don't drop to fast immediately)
+        }
+      });
+
+      vadInstance.receive(source);
+      vadInstance.start();
+
+      $('enableVad').disabled = true;
+      $('disableVad').disabled = false;
+      setStatus('Listening for voice…', 'active');
+
+      if (player && playerReady && typeof player.playVideo === 'function') {
+        try { player.playVideo(); } catch (_) {}
+      }
+    } catch (err) {
+      console.error(err);
+      if (err && err.name === 'NotAllowedError') {
+        setStatus('Permission denied.', 'error');
+      } else {
+        setStatus('Could not start: ' + (err && err.message ? err.message : err), 'error');
+      }
+      // Clean up partial state
+      if (mediaStream) { mediaStream.getTracks().forEach(t => t.stop()); mediaStream = null; }
+      if (audioCtx) { audioCtx.close().catch(() => {}); audioCtx = null; }
+      vadInstance = null;
+    }
+  }
+
+  function scheduleRelease() {
+    if (releaseTimer) clearTimeout(releaseTimer);
+    const holdMs = parseFloat($('release').value);
+    releaseTimer = setTimeout(() => {
+      releaseTimer = null;
+      if (performance.now() - lastSpeechAtMs >= holdMs - 10) {
+        setMode('fast');
+      }
+    }, holdMs);
+  }
+
+  function disableVad() {
+    if (releaseTimer) { clearTimeout(releaseTimer); releaseTimer = null; }
+    if (vadInstance) {
+      try { vadInstance.pause(); } catch (_) {}
+      vadInstance = null;
+    }
+    if (mediaStream) {
+      mediaStream.getTracks().forEach(t => t.stop());
+      mediaStream = null;
+    }
+    if (audioCtx) {
+      audioCtx.close().catch(() => {});
+      audioCtx = null;
+    }
+    $('enableVad').disabled = false;
+    $('disableVad').disabled = true;
+    $('meterBar').style.width = '0%';
+    $('energyVal').textContent = '0.00';
+    setStatus('Stopped.', '');
+  }
+
+  function setStatus(msg, cls) {
+    const s = $('status');
+    s.innerHTML = msg;
+    s.className = 'status' + (cls ? ' ' + cls : '');
+  }
+
+  // Live-update sensitivity threshold on the running VAD instance.
+  $('threshold').addEventListener('input', () => {
+    if (!vadInstance) return;
+    const p = parseFloat($('threshold').value);
+    const n = Math.max(0.1, p - 0.15);
+    try {
+      vadInstance.options.positiveSpeechThreshold = p;
+      vadInstance.options.negativeSpeechThreshold = n;
+    } catch (_) {}
+  });
+
+  $('enableVad').addEventListener('click', enableVad);
+  $('disableVad').addEventListener('click', disableVad);
+
+  // Initialize state pill
+  setMode('fast');
+</script>
+</body>
+</html>
